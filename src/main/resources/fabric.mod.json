@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "bl4de4x_recorder",
+  "version": "0.1.0",
+  "name": "Bl4de4X Recorder",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.bl4de4x.recorder.CaptureTest"]
+  },
+  "depends": {
+    "minecraft": "1.21.11",
+    "fabric-api": "*",
+    "java": ">=21"
+  }
+}
