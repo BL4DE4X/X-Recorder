@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 public class CaptureTest implements ClientModInitializer {
     private static final int TOTAL = 100; // 5 seconds at 20 FPS
 
-    private record Frame(int width, int height, int[] pixels) {}
+    private record Frame(int width, int height, int[] pixels, long time) {}
 
     // Small queue so a slow encoder cannot fill the game's memory
     private final BlockingQueue<Frame> queue = new ArrayBlockingQueue<>(8);
@@ -77,7 +77,17 @@ public class CaptureTest implements ClientModInitializer {
 
     private void accept(NativeImage image) {
         try (image) {
-            if (!queue.offer(new Frame(image.getWidth(), image.getHeight(), image.getPixelsABGR()))) {
+            // Half resolution: four times fewer pixels for the phone to encode
+            int width = (image.getWidth() / 2) & ~1;
+            int height = (image.getHeight() / 2) & ~1;
+            int[] all = image.getPixelsABGR();
+            int[] small = new int[width * height];
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    small[y * width + x] = all[y * 2 * image.getWidth() + x * 2];
+                }
+            }
+            if (!queue.offer(new Frame(width, height, small, System.nanoTime()))) {
                 dropped++;
             }
         }
@@ -95,6 +105,9 @@ public class CaptureTest implements ClientModInitializer {
             int width = 0;
             int height = 0;
             long lastFrame = System.currentTimeMillis();
+            long startTime = 0;
+            long written = 0;
+            int real = 0;
 
             while (!captureDone || !queue.isEmpty()) {
                 Frame frame = queue.poll(100, TimeUnit.MILLISECONDS);
@@ -108,6 +121,7 @@ public class CaptureTest implements ClientModInitializer {
                 if (process == null) {
                     width = frame.width();
                     height = frame.height();
+                    startTime = frame.time();
                     process = new ProcessBuilder(ffmpeg, "-y",
                             "-f", "rawvideo", "-pix_fmt", "rgba",
                             "-s", width + "x" + height, "-r", "20", "-i", "-",
@@ -122,7 +136,13 @@ public class CaptureTest implements ClientModInitializer {
                 }
                 if (frame.width() != width || frame.height() != height) continue;
                 buffer.asIntBuffer().put(frame.pixels());
-                input.write(buffer.array());
+                // Repeat frames to fill gaps, so the video plays at real speed
+                long slot = (frame.time() - startTime) * 20 / 1_000_000_000L;
+                while (written <= slot) {
+                    input.write(buffer.array());
+                    written++;
+                }
+                real++;
             }
 
             if (process == null) throw new IllegalStateException("no frames captured");
@@ -133,7 +153,7 @@ public class CaptureTest implements ClientModInitializer {
             if (process.exitValue() != 0) {
                 throw new IllegalStateException("FFmpeg error, see ffmpeg.log");
             }
-            tell(client, "Saved " + video.getFileName() + " (dropped frames: " + dropped + ")");
+            tell(client, "Saved " + video.getFileName() + " (real frames: " + real + ", dropped: " + dropped + ")");
         } catch (Exception e) {
             tell(client, "Recording failed: " + e.getMessage());
         } finally {
